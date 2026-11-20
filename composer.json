@@ -1,0 +1,12 @@
+{
+    "name": "macrasms/macrasms-php",
+    "description": "Official PHP SDK for the MacraSMS bulk SMS API (Kenya)",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["sms", "bulk sms", "kenya", "macrasms", "sms api", "otp"],
+    "homepage": "https://macrasms.com/api-docs/",
+    "authors": [{"name": "Macra Systems", "email": "info@macrasystems.com"}],
+    "require": {"php": ">=7.4", "ext-curl": "*", "ext-json": "*", "ext-mbstring": "*"},
+    "autoload": {"psr-4": {"MacraSMS\\": "src/"}},
+    "scripts": {"test": "php tests/run.php"}
+}
