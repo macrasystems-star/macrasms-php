@@ -7,6 +7,7 @@ namespace MacraSMS;
 use MacraSMS\Exception\AccountSuspendedException;
 use MacraSMS\Exception\ApiException;
 use MacraSMS\Exception\AuthenticationException;
+use MacraSMS\Exception\ConflictException;
 use MacraSMS\Exception\InsufficientBalanceException;
 use MacraSMS\Exception\NotFoundException;
 use MacraSMS\Exception\RateLimitException;
@@ -20,7 +21,7 @@ use MacraSMS\Exception\ValidationException;
  */
 final class Client
 {
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.1.0';
     public const DEFAULT_BASE_URL = 'https://sms.macrasms.com/api/v1/';
 
     private const ERRORS = [
@@ -29,6 +30,7 @@ final class Client
         402 => InsufficientBalanceException::class,
         403 => AccountSuspendedException::class,
         404 => NotFoundException::class,
+        409 => ConflictException::class,
         429 => RateLimitException::class,
     ];
 
@@ -56,12 +58,17 @@ final class Client
     }
 
     /**
-     * Queue a message to one number or many.
+     * Queue a message to one number or many, or schedule it with $sendAt.
+     *
+     * $sendAt: a DateTimeInterface, a Unix timestamp, or a string such as '2026-12-25 09:30'
+     * (Kenya time). Credits are taken now and returned if you cancelScheduled() before then.
+     * A scheduled reply has scheduled=true, schedule_id and send_at instead of message_id.
      *
      * @param string|string[] $to a number, a comma separated string or an array
-     * @return array{message_id:int,status:string,sender_id:string,total_recipients:int,segments_per_message:int,credits_deducted:int,balance_remaining:int}
+     * @param \DateTimeInterface|int|string|null $sendAt
+     * @return array{message_id?:int,scheduled?:bool,schedule_id?:int,send_at?:string,status:string,sender_id:string,total_recipients:int,segments_per_message:int,credits_deducted:int,balance_remaining:int}
      */
-    public function send($to, string $message): array
+    public function send($to, string $message, $sendAt = null): array
     {
         $recipients = is_array($to) ? implode(',', array_map(static function ($n) { return trim((string) $n); }, $to)) : trim((string) $to);
         if ($recipients === '') {
@@ -70,9 +77,64 @@ final class Client
         if ($message === '') {
             throw new \InvalidArgumentException('message is required');
         }
-        $d = $this->request('POST', '', ['recipients' => $recipients, 'message_text' => $message]);
+        $params = ['recipients' => $recipients, 'message_text' => $message];
+        if ($sendAt !== null) {
+            $params['send_at'] = self::sendAtValue($sendAt);
+        }
+        $d = $this->request('POST', '', $params);
         unset($d['success']);
         return $d;
+    }
+
+    /**
+     * One scheduled send of this account.
+     *
+     * @return array{schedule_id:int,status:string,send_at:string,sender_id:string,total_recipients:int,credits:int,message_preview:string,message_ids:int[],error:?string}
+     */
+    public function scheduled(int $scheduleId): array
+    {
+        $d = $this->request('GET', 'scheduled/', ['id' => $scheduleId]);
+        unset($d['success']);
+        return $d;
+    }
+
+    /**
+     * Scheduled sends: 'upcoming' (still waiting) and 'recent' (finished in the last 30 days).
+     *
+     * @return array{upcoming:array[],recent:array[]}
+     */
+    public function listScheduled(): array
+    {
+        $d = $this->request('GET', 'scheduled/');
+        return ['upcoming' => $d['upcoming'] ?? ($d['scheduled'] ?? []), 'recent' => $d['recent'] ?? []];
+    }
+
+    /**
+     * Cancels a scheduled send that has not gone out yet; its credits are returned.
+     * Throws ConflictException when it was already queued or cancelled.
+     *
+     * @return array{schedule_id:int,status:string,credits_refunded:int,balance_remaining:int}
+     */
+    public function cancelScheduled(int $scheduleId): array
+    {
+        $d = $this->request('POST', 'scheduled/cancel/', ['id' => $scheduleId]);
+        unset($d['success']);
+        return $d;
+    }
+
+    /** @param \DateTimeInterface|int|string $v */
+    private static function sendAtValue($v): string
+    {
+        if ($v instanceof \DateTimeInterface) {
+            return $v->format('Y-m-d\\TH:i:sP');
+        }
+        if (is_int($v)) {
+            return (string) $v;
+        }
+        if (is_string($v) && trim($v) !== '') {
+            return trim($v);
+        }
+        throw new \InvalidArgumentException("sendAt must be a DateTimeInterface, a Unix timestamp or a string such as '2026-12-25 09:30' (Kenya time)");
     }
 
     /** Credits left on the account that owns this sender ID. */

@@ -46,6 +46,37 @@ foreach ($cases as $code => $cls) {
         if ($e instanceof E\RateLimitException) { check($e->getRetryAfter() === 6, '429 retry'); }
     }
 }
+// scheduling (1.1.0)
+$sched = ['success' => true, 'scheduled' => true, 'schedule_id' => 41, 'status' => 'scheduled', 'send_at' => '2026-12-25T09:30:00+03:00',
+          'sender_id' => 'T', 'total_recipients' => 1, 'segments_per_message' => 1, 'credits_deducted' => 1, 'balance_remaining' => 9];
+$seen = [];
+$c = new Client('T', 'k', ['transport' => fake(200, $sched, $seen)]);
+$r = $c->send('0712345678', 'Hi', '2026-12-25 09:30');
+check(json_decode($seen[0]['payload'], true)['send_at'] === '2026-12-25 09:30', 'send_at string passed');
+check($r['scheduled'] === true && $r['schedule_id'] === 41 && !isset($r['message_id']), 'scheduled result');
+$c->send('0712345678', 'Hi', new DateTimeImmutable('2026-12-25 09:30', new DateTimeZone('Africa/Nairobi')));
+check(json_decode($seen[1]['payload'], true)['send_at'] === '2026-12-25T09:30:00+03:00', 'send_at DateTime as ISO');
+$c->send('0712345678', 'Hi', 1798180200);
+check(json_decode($seen[2]['payload'], true)['send_at'] === '1798180200', 'send_at timestamp');
+$c->send('0712345678', 'Hi');
+check(!array_key_exists('send_at', json_decode($seen[3]['payload'], true)), 'no send_at by default');
+try { $c->send('0712345678', 'Hi', ''); check(false, 'empty send_at throws'); } catch (InvalidArgumentException $e) { check(true, 'empty send_at throws'); }
+
+$one = ['schedule_id' => 41, 'status' => 'queued', 'send_at' => '2026-12-25T09:30:00+03:00', 'message_ids' => [9001]];
+$seen = [];
+$st = (new Client('T', 'k', ['transport' => fake(200, ['success' => true] + $one, $seen)]))->scheduled(41);
+check($st['status'] === 'queued' && $st['message_ids'] === [9001] && substr($seen[0]['url'], -17) === '/scheduled/?id=41', 'scheduled(id)');
+$l = (new Client('T', 'k', ['transport' => fake(200, ['success' => true, 'upcoming' => [$one], 'recent' => []], $seen)]))->listScheduled();
+check(count($l['upcoming']) === 1 && $l['recent'] === [], 'listScheduled');
+$cr = (new Client('T', 'k', ['transport' => fake(200, ['success' => true, 'schedule_id' => 41, 'status' => 'cancelled', 'credits_refunded' => 2, 'balance_remaining' => 50], $seen)]))->cancelScheduled(41);
+check($cr['credits_refunded'] === 2 && $seen[2]['method'] === 'POST' && substr($seen[2]['url'], -18) === '/scheduled/cancel/' && json_decode($seen[2]['payload'], true) === ['id' => 41], 'cancelScheduled');
+try {
+    (new Client('T', 'k', ['transport' => fake(409, ['success' => false, 'error' => 'gone', 'status' => 'queued'], $seen)]))->cancelScheduled(41);
+    check(false, '409 throws');
+} catch (E\ConflictException $e) {
+    check($e->getStatus() === 409 && $e->getCurrentStatus() === 'queued', '409 -> ConflictException');
+}
+
 foreach (json_decode(file_get_contents(__DIR__ . '/segment_vectors.json'), true) as $v) {
     check(Client::segments($v['text']) === $v['segments'], 'segments: ' . mb_substr($v['text'], 0, 20));
 }
